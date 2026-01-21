@@ -1,9 +1,9 @@
 "use server";
 
-import { Furnace, toBase64URL, toUint8Array } from "@mrhrobertson/furnace";
-import { randomBytes, randomUUID } from "crypto";
+import { Furnace, toUint8Array } from "@mrhrobertson/furnace";
 import moment from "moment";
 import { RedisClientOptions, createClient } from "redis";
+import { createSecretService, TIME_CONVERSION, REDIS_CFG } from "@/lib/services/secret";
 
 type SubmitPayload = {
   content: string;
@@ -24,55 +24,13 @@ type DecodeResponse = {
   clicks: number;
 };
 
-const TIME_CONVERSION: { [id: string]: number } = {
-  h: 3600,
-  d: 86400,
-  w: 604800,
-};
-
-const REDIS_CFG = {
-  url: !process.env.REDIS_URL?.includes("redis://")
-    ? `redis://${process.env.REDIS_URL}:6379`
-    : process.env.REDIS_URL,
-};
-
 export async function submit(payload: SubmitPayload) {
-  const key = new Uint8Array(randomBytes(32));
-  const furnace = new Furnace(key);
-  var token: Uint8Array;
-  try {
-    token = furnace.encode(payload.content) as Uint8Array;
-  } catch (error) {
-    console.error(error);
+  // Refactored to use the shared service logic to ensure consistency with the API
+  const result = await createSecretService(payload);
+  if (!result) {
     return null;
   }
-  const client = createClient(REDIS_CFG as RedisClientOptions);
-  const uuid = randomUUID();
-  const keyB64 = toBase64URL(key);
-  await client.connect();
-  try {
-    await client.set(
-      `tempest:${uuid}`,
-      JSON.stringify({
-        token: toBase64URL(token),
-        amount: payload.amount,
-        period: payload.period,
-        clicks: payload.clicks,
-      })
-    );
-  } catch (error) {
-    console.error(`[${moment().toLocaleString()}] ${uuid}: ${error}`);
-    return null;
-  }
-  console.info(
-    `[${moment().toLocaleString()}] TEMPEST: Created ${uuid} | TTL: ${
-      payload.amount
-    }${payload.period}/${
-      payload.amount * TIME_CONVERSION[payload.period]
-    } | Clicks: ${payload.clicks}`
-  );
-  await client.disconnect();
-  return `${uuid}~${keyB64}`;
+  return `${result.uuid}~${result.key}`;
 }
 
 export async function revealSecret(payload: RevealPayload) {
@@ -80,8 +38,9 @@ export async function revealSecret(payload: RevealPayload) {
   const furnace = new Furnace(key);
   const client = createClient(REDIS_CFG as RedisClientOptions);
   await client.connect();
+  let res;
   try {
-    var res = await client.get(`tempest:${payload.uuid}`);
+    res = await client.get(`tempest:${payload.uuid}`);
   } catch (error) {
     console.error(
       `[${moment().toLocaleString()}] TEMPEST: Unable to find ${payload.uuid}.`
@@ -97,8 +56,9 @@ export async function revealSecret(payload: RevealPayload) {
         json.clicks
       }`
     );
+    let decoded;
     try {
-      var decoded = furnace.decode(
+      decoded = furnace.decode(
         toUint8Array(json.token),
         TIME_CONVERSION[json.period] * json.amount
       );
